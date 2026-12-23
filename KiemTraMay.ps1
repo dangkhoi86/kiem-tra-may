@@ -1,4 +1,4 @@
-# Windows hardware and operating system inventory. All results stay in the console.
+﻿# Windows hardware and operating system inventory. All results stay in the console.
 $ErrorActionPreference = 'Stop'
 
 function Get-InventoryClass {
@@ -11,7 +11,7 @@ function Get-InventoryClass {
             Get-CimInstance -ClassName $ClassName
         }
     } catch {
-        Write-Warning "Khong doc duoc ${ClassName}: $($_.Exception.Message)"
+        Write-Warning "Không đọc được ${ClassName}: $($_.Exception.Message)"
     }
 }
 
@@ -43,23 +43,23 @@ $windows = Get-InventoryClass Win32_OperatingSystem
 $board = Get-InventoryClass Win32_BaseBoard
 $bios = Get-InventoryClass Win32_BIOS
 
-Write-Section 'MAY TINH VA WINDOWS'
-Write-Field 'Ten may' $env:COMPUTERNAME
-Write-Field 'Hang / Model' "$($computer.Manufacturer) $($computer.Model)"
+Write-Section 'MÁY TÍNH VÀ WINDOWS'
+Write-Field 'Tên máy' $env:COMPUTERNAME
+Write-Field 'Hãng / Mẫu máy' "$($computer.Manufacturer) $($computer.Model)"
 Write-Field 'Windows' $windows.Caption
-Write-Field 'Build' $windows.BuildNumber
-Write-Field 'Kien truc' $windows.OSArchitecture
-Write-Field 'Mainboard' "$($board.Manufacturer) $($board.Product)"
+Write-Field 'Số bản dựng' $windows.BuildNumber
+Write-Field 'Kiến trúc' $windows.OSArchitecture
+Write-Field 'Bo mạch chủ' "$($board.Manufacturer) $($board.Product)"
 Write-Field 'BIOS' $bios.SMBIOSBIOSVersion
 
-Write-Section 'VI XU LY (CPU)'
+Write-Section 'VI XỬ LÝ (CPU)'
 foreach ($cpu in (Get-InventoryClass Win32_Processor)) {
     Write-Field 'CPU' $cpu.Name
-    Write-Field 'Nhan / luong' "$($cpu.NumberOfCores) / $($cpu.NumberOfLogicalProcessors)"
+    Write-Field 'Nhân / luồng' "$($cpu.NumberOfCores) / $($cpu.NumberOfLogicalProcessors)"
 }
 
-Write-Section 'BO NHO (RAM)'
-Write-Field 'Tong RAM' (Format-Size $computer.TotalPhysicalMemory)
+Write-Section 'BỘ NHỚ (RAM)'
+Write-Field 'Tổng RAM' (Format-Size $computer.TotalPhysicalMemory)
 foreach ($module in (Get-InventoryClass Win32_PhysicalMemory)) {
     $details = @((Format-Size $module.Capacity), $module.Manufacturer, $module.PartNumber)
     if ($module.ConfiguredClockSpeed) {
@@ -68,18 +68,18 @@ foreach ($module in (Get-InventoryClass Win32_PhysicalMemory)) {
     Write-Field $module.DeviceLocator (($details -join ' ').Trim())
 }
 
-Write-Section 'DO HOA (GPU)'
+Write-Section 'ĐỒ HỌA (GPU)'
 foreach ($gpu in (Get-InventoryClass Win32_VideoController)) {
     Write-Field 'GPU' $gpu.Name
-    Write-Field 'Driver' $gpu.DriverVersion
+    Write-Field 'Trình điều khiển' $gpu.DriverVersion
 }
 
-Write-Section 'O DIA VAT LY'
+Write-Section 'Ổ ĐĨA VẬT LÝ'
 foreach ($disk in (Get-InventoryClass Win32_DiskDrive | Sort-Object Index)) {
-    Write-Field "Disk $($disk.Index)" "$($disk.Model) | $(Format-Size $disk.Size)"
+    Write-Field "Ổ đĩa $($disk.Index)" "$($disk.Model) | $(Format-Size $disk.Size)"
 }
 
-Write-Section 'DUNG LUONG O DIA WINDOWS'
+Write-Section 'DUNG LƯỢNG Ổ ĐĨA WINDOWS'
 foreach ($volume in (Get-InventoryClass Win32_LogicalDisk -Filter 'DriveType = 3' | Sort-Object DeviceID)) {
-    Write-Field $volume.DeviceID "$(Format-Size $volume.FreeSpace) trong / $(Format-Size $volume.Size) tong"
+    Write-Field $volume.DeviceID "$(Format-Size $volume.FreeSpace) còn trống / $(Format-Size $volume.Size) tổng"
 }
