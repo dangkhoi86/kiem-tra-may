@@ -2,16 +2,15 @@
 $ErrorActionPreference = 'Stop'
 
 function Get-InventoryClass {
-    param([string]$ClassName, [string]$Filter)
+    param([string]$ClassName, [string]$Filter, [string]$Namespace = 'root/cimv2', [switch]$Optional)
 
     try {
-        if ($Filter) {
-            Get-CimInstance -ClassName $ClassName -Filter $Filter
-        } else {
-            Get-CimInstance -ClassName $ClassName
-        }
+        $query = @{ ClassName = $ClassName; Namespace = $Namespace; ErrorAction = 'Stop' }
+        if ($Filter) { $query.Filter = $Filter }
+        Get-CimInstance @query
     } catch {
-        Write-Warning "Không đọc được ${ClassName}: $($_.Exception.Message)"
+        $message = "Không đọc được ${ClassName}: $($_.Exception.Message)"
+        if ($Optional) { Write-Verbose $message } else { Write-Warning $message }
     }
 }
 
@@ -26,7 +25,7 @@ function Write-Field {
     param([string]$Label, [string]$Value)
 
     if (-not [string]::IsNullOrWhiteSpace($Value)) {
-        Write-Host ('{0,-20} {1}' -f $Label, $Value.Trim())
+        Write-Host ('{0,-24} {1}' -f $Label, $Value.Trim())
     }
 }
 
@@ -34,7 +33,7 @@ function Format-Size {
     param($Bytes)
 
     if ($null -ne $Bytes) {
-        '{0:N1} GiB' -f ($Bytes / 1GB)
+        '{0:0.##} GiB' -f ($Bytes / 1GB)
     }
 }
 
@@ -94,37 +93,105 @@ namespace ComputerInventory
     }
 }
 
+function ConvertFrom-MonitorText {
+    param([uint16[]]$Characters)
+
+    (-join ($Characters | Where-Object { $_ -ne 0 } | ForEach-Object { [char]$_ })).Trim()
+}
+
+function Get-MonitorSummary {
+    $identities = @{}
+    $sizes = @{}
+    $modes = @{}
+    foreach ($monitor in (Get-InventoryClass WmiMonitorID -Namespace 'root/wmi' -Optional)) {
+        if ($monitor.Active) { $identities[$monitor.InstanceName] = $monitor }
+    }
+    foreach ($monitor in (Get-InventoryClass WmiMonitorBasicDisplayParams -Namespace 'root/wmi' -Optional)) {
+        if ($monitor.Active) { $sizes[$monitor.InstanceName] = $monitor }
+    }
+    foreach ($monitor in (Get-InventoryClass WmiMonitorListedSupportedSourceModes -Namespace 'root/wmi' -Optional)) {
+        if ($monitor.Active) { $modes[$monitor.InstanceName] = $monitor }
+    }
+
+    $brands = @{
+        ACR = 'Acer'; AOC = 'AOC'; APP = 'Apple'; AUS = 'ASUS'; AUO = 'AU Optronics'
+        BNQ = 'BenQ'; BOE = 'BOE'; DEL = 'Dell'; GSM = 'LG'; HPN = 'HP'; HWP = 'HP'
+        LEN = 'Lenovo'; LGD = 'LG Display'; MSI = 'MSI'; PHL = 'Philips'
+        SAM = 'Samsung'; SDC = 'Samsung Display'; SNY = 'Sony'; VSC = 'ViewSonic'
+    }
+    $instances = (@($identities.Keys) + @($sizes.Keys) + @($modes.Keys)) | Sort-Object -Unique
+    foreach ($instance in $instances) {
+        $identity = $identities[$instance]
+        $manufacturer = ConvertFrom-MonitorText $identity.ManufacturerName
+        $model = ConvertFrom-MonitorText $identity.UserFriendlyName
+        if (-not $model -and $instance -match '^DISPLAY\\([^\\]+)\\') { $model = $Matches[1] }
+
+        $brand = if ($brands.ContainsKey($manufacturer)) { $brands[$manufacturer] } else { $manufacturer }
+        $details = @(($brand, $model | Where-Object { $_ }) -join ' ')
+
+        $mode = $null
+        $listedModes = $modes[$instance]
+        if ($null -ne $listedModes.PreferredMonitorSourceModeIndex -and
+            $listedModes.PreferredMonitorSourceModeIndex -lt @($listedModes.MonitorSourceModes).Count) {
+            $mode = $listedModes.MonitorSourceModes[$listedModes.PreferredMonitorSourceModeIndex]
+        }
+
+        $widthMm = $mode.HorizontalImageSize
+        $heightMm = $mode.VerticalImageSize
+        if (-not ($widthMm -and $heightMm)) {
+            $widthMm = 10 * $sizes[$instance].MaxHorizontalImageSize
+            $heightMm = 10 * $sizes[$instance].MaxVerticalImageSize
+        }
+        if ($widthMm -and $heightMm) {
+            $diagonal = [Math]::Sqrt($widthMm * $widthMm + $heightMm * $heightMm) / 25.4
+            $details += ('khoảng {0:0.0} inch' -f $diagonal)
+        }
+        if ($mode.HorizontalActivePixels -and $mode.VerticalActivePixels) {
+            $details += "$($mode.HorizontalActivePixels) × $($mode.VerticalActivePixels) (ưu tiên)"
+        }
+        ($details | Where-Object { $_ }) -join '  |  '
+    }
+}
+
 $computer = Get-InventoryClass Win32_ComputerSystem
 $windows = Get-InventoryClass Win32_OperatingSystem
 $board = Get-InventoryClass Win32_BaseBoard
-$bios = Get-InventoryClass Win32_BIOS
-
-Write-Section 'MÁY TÍNH VÀ WINDOWS'
-Write-Field 'Tên máy' $env:COMPUTERNAME
-Write-Field 'Hãng / Mẫu máy' "$($computer.Manufacturer) $($computer.Model)"
-Write-Field 'Windows' $windows.Caption
-Write-Field 'Số bản dựng' $windows.BuildNumber
-Write-Field 'Kiến trúc' $windows.OSArchitecture
-Write-Field 'Bo mạch chủ' "$($board.Manufacturer) $($board.Product)"
-Write-Field 'BIOS' $bios.SMBIOSBIOSVersion
-
-Write-Section 'VI XỬ LÝ (CPU)'
-foreach ($cpu in (Get-InventoryClass Win32_Processor)) {
-    Write-Field 'CPU' $cpu.Name
-    Write-Field 'Nhân / luồng' "$($cpu.NumberOfCores) / $($cpu.NumberOfLogicalProcessors)"
+$assetTag = Get-InventoryClass Win32_SystemEnclosure -Optional |
+    ForEach-Object { ([string]$_.SMBIOSAssetTag).Trim() } |
+    Where-Object { $_ -and $_ -notmatch '^(0+|none|unknown|not specified|no asset tag|default string|to be filled by o\.e\.m\.?)$' } |
+    Select-Object -First 1
+$computerType = switch ($computer.PCSystemType) {
+    1 { 'CPU (máy bàn)' }
+    2 { 'Laptop' }
+    3 { 'Máy trạm' }
+    default { 'Máy tính' }
 }
 
-Write-Section 'BỘ NHỚ (RAM)'
-Write-Field 'Tổng RAM' (Format-Size $computer.TotalPhysicalMemory)
+Write-Section 'THÔNG TIN TÀI SẢN'
+Write-Field 'STT' '1'
+Write-Field 'Loại' $computerType
+if (-not $assetTag) { $assetTag = 'Chưa có trong BIOS' }
+Write-Field 'Mã tài sản' $assetTag
+Write-Field 'Hãng' "$($computer.Manufacturer) $($computer.Model)"
+Write-Field 'Hệ điều hành (OS)' $windows.Caption
+foreach ($cpu in (Get-InventoryClass Win32_Processor)) { Write-Field 'CPU' $cpu.Name }
+Write-Field 'Mainboard' "$($board.Manufacturer) $($board.Product)"
+
+$memoryTypes = @{
+    '20' = 'DDR'; '21' = 'DDR2'; '24' = 'DDR3'; '26' = 'DDR4'
+    '27' = 'LPDDR'; '28' = 'LPDDR2'; '29' = 'LPDDR3'; '30' = 'LPDDR4'
+    '34' = 'DDR5'; '35' = 'LPDDR5'
+}
+$installedMemory = 0
 foreach ($module in (Get-InventoryClass Win32_PhysicalMemory)) {
-    $details = @((Format-Size $module.Capacity), $module.Manufacturer, $module.PartNumber)
-    if ($module.ConfiguredClockSpeed) {
-        $details += "$($module.ConfiguredClockSpeed) MHz (WMI)"
-    }
-    Write-Field $module.DeviceLocator (($details -join ' ').Trim())
+    $installedMemory += $module.Capacity
+    $memoryType = $memoryTypes[[string]$module.SMBIOSMemoryType]
+    $details = @($module.Manufacturer, (Format-Size $module.Capacity), $memoryType)
+    Write-Field 'RAM' (($details | Where-Object { $_ }) -join ' ')
 }
+if (-not $installedMemory) { $installedMemory = $computer.TotalPhysicalMemory }
+if ($installedMemory) { Write-Field 'Tổng RAM' (Format-Size $installedMemory) }
 
-Write-Section 'ĐỒ HỌA (GPU)'
 $videoControllers = @(Get-InventoryClass Win32_VideoController)
 $virtualPciVendor = '^PCI\\VEN_(1234|1414|15AD|1AB8|1AF4|1B36|5853|80EE)&'
 $virtualAdapterName = '\b(virtual|vmware|virtualbox|qxl|virtio|parallels|hyper-v|mirroring|remote display|basic render|warp|mumuplayer)\b'
@@ -135,7 +202,7 @@ $hardwareGpus = @($videoControllers | Where-Object {
 })
 
 if ($hardwareGpus.Count -eq 0) {
-    Write-Field 'GPU' 'Windows không báo GPU phần cứng.'
+    Write-Field 'GPU (VGA)' 'Windows không báo GPU phần cứng.'
 } else {
     $primaryName = Get-PrimaryDisplayAdapterName
     $primaryCandidates = @($videoControllers | Where-Object {
@@ -143,25 +210,38 @@ if ($hardwareGpus.Count -eq 0) {
     })
     if ($primaryCandidates.Count -eq 1 -and $hardwareGpus -contains $primaryCandidates[0]) {
         $primaryGpu = $primaryCandidates[0]
-        Write-Field 'GPU màn hình chính' $primaryGpu.Name
-        Write-Field 'Trình điều khiển' $primaryGpu.DriverVersion
+        Write-Field 'GPU (VGA)' "$($primaryGpu.Name) (màn hình chính)"
         $hardwareGpus = @($hardwareGpus | Where-Object { $_ -ne $primaryGpu })
-    } else {
-        Write-Field 'Màn hình chính' 'Chưa xác định được GPU phần cứng.'
     }
-
     foreach ($gpu in $hardwareGpus) {
-        Write-Field 'GPU phần cứng' $gpu.Name
-        Write-Field 'Trình điều khiển' $gpu.DriverVersion
+        Write-Field 'GPU (VGA)' $gpu.Name
     }
 }
 
-Write-Section 'Ổ ĐĨA VẬT LÝ'
-foreach ($disk in (Get-InventoryClass Win32_DiskDrive | Sort-Object Index)) {
-    Write-Field "Ổ đĩa $($disk.Index)" "$($disk.Model) | $(Format-Size $disk.Size)"
+try {
+    $physicalDisks = @(Get-PhysicalDisk -ErrorAction Stop)
+} catch {
+    $physicalDisks = @()
+    Write-Verbose $_.Exception.Message
+}
+if (-not $physicalDisks.Count) {
+    $physicalDisks = @(Get-InventoryClass Win32_DiskDrive | Sort-Object Index)
+}
+foreach ($disk in $physicalDisks) {
+    $model = if ($disk.FriendlyName) { $disk.FriendlyName } else { $disk.Model }
+    $size = if ($disk.Size) { '{0:0} GB' -f ($disk.Size / 1e9) }
+    $details = @($model, $size)
+    if ($disk.MediaType -in 'SSD', 'HDD', 'SCM') { $details += $disk.MediaType }
+    if ($disk.BusType -and $disk.BusType -notin 'Unknown', 'Unspecified') { $details += $disk.BusType }
+    Write-Field 'Ổ cứng (SSD / NVMe)' (($details | Where-Object { $_ }) -join '  |  ')
 }
 
-Write-Section 'DUNG LƯỢNG Ổ ĐĨA WINDOWS'
-foreach ($volume in (Get-InventoryClass Win32_LogicalDisk -Filter 'DriveType = 3' | Sort-Object DeviceID)) {
-    Write-Field $volume.DeviceID "$(Format-Size $volume.FreeSpace) còn trống / $(Format-Size $volume.Size) tổng"
+$monitorNumber = 0
+foreach ($monitor in (Get-MonitorSummary)) {
+    if ([string]::IsNullOrWhiteSpace($monitor)) { continue }
+    $monitorNumber++
+    Write-Field "Màn hình $monitorNumber" $monitor
+}
+if (-not $monitorNumber) {
+    Write-Field 'Màn hình' 'Windows chưa cung cấp thông số màn hình.'
 }
