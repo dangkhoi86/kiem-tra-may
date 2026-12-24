@@ -156,10 +156,6 @@ function Get-MonitorSummary {
 $computer = Get-InventoryClass Win32_ComputerSystem
 $windows = Get-InventoryClass Win32_OperatingSystem
 $board = Get-InventoryClass Win32_BaseBoard
-$assetTag = Get-InventoryClass Win32_SystemEnclosure -Optional |
-    ForEach-Object { ([string]$_.SMBIOSAssetTag).Trim() } |
-    Where-Object { $_ -and $_ -notmatch '^(0+|none|unknown|not specified|no asset tag|default string|to be filled by o\.e\.m\.?)$' } |
-    Select-Object -First 1
 $computerType = switch ($computer.PCSystemType) {
     1 { 'CPU (máy bàn)' }
     2 { 'Laptop' }
@@ -168,10 +164,7 @@ $computerType = switch ($computer.PCSystemType) {
 }
 
 Write-Section 'THÔNG TIN TÀI SẢN'
-Write-Field 'STT' '1'
 Write-Field 'Loại' $computerType
-if (-not $assetTag) { $assetTag = 'Chưa có trong BIOS' }
-Write-Field 'Mã tài sản' $assetTag
 Write-Field 'Hãng' "$($computer.Manufacturer) $($computer.Model)"
 Write-Field 'Hệ điều hành (OS)' $windows.Caption
 foreach ($cpu in (Get-InventoryClass Win32_Processor)) { Write-Field 'CPU' $cpu.Name }
